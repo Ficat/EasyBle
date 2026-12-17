@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.UUID;
 
 public interface BleGatt {
-    long DEFAULT_OPERATION_TIMEOUT_MILLIS = 600; // Default operation timeout
+    long DEFAULT_OPERATION_TIMEOUT_MILLIS = 800; // Default operation timeout
     int MAX_CONNECTION_NUM = 7;
     int MTU_MAX = 515;
     int MTU_MIN = 23;

@@ -387,8 +387,11 @@ public final class BleGattImpl implements BleGatt, BleManager.BluetoothStateList
 
     @Override
     public void destroy(boolean callbackEnabledOnDestroy) {
+        if (!callbackEnabledOnDestroy) {
+            mMainHandler.removeCallbacksAndMessages(null);
+        }
         for (BleGattCommunicator communicator : mBleGattCommunicatorMap.values()) {
-            communicator.disconnect(true, callbackEnabledOnDestroy);
+            communicator.destroy(callbackEnabledOnDestroy);
         }
         mBleGattCommunicatorMap.clear();
     }

@@ -56,6 +56,14 @@ public class BleScanFilter {
             return setDeviceName(deviceName, false);
         }
 
+        /**
+         * Set scan filter name
+         * <p>
+         * Note that if fuzzy is true, it works only when screen is on
+         *
+         * @param deviceName filter device name
+         * @param fuzzy      is fuzzy?
+         */
         public Builder setDeviceName(String deviceName, boolean fuzzy) {
             if (fuzzy && TextUtils.isEmpty(deviceName)) {
                 Logger.w("You enabled fuzzy device name matching, but provided a null or empty deviceName");

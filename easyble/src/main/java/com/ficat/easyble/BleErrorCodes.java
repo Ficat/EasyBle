@@ -76,6 +76,16 @@ public class BleErrorCodes {
     public static final int CONNECTION_ALREADY_STARTED_OR_ESTABLISHED = 1022;
 
     /**
+     * Failed to start service discovery
+     */
+    public static final int SERVICE_DISCOVERY_START_FAILED = 1023;
+
+    /**
+     * Service discovery failed
+     */
+    public static final int SERVICE_DISCOVERY_FAILED = 1024;
+
+    /**
      * Connection not established yet
      */
     public static final int CONNECTION_NOT_ESTABLISHED = 1030;
@@ -177,4 +187,12 @@ public class BleErrorCodes {
      * A GATT operation failed, errors other than the above gatt error constants
      */
     public static final int GATT_FAILURE = BluetoothGatt.GATT_FAILURE;
+
+    public static boolean isSdkError(int errorCode) {
+        return errorCode >= 1000;
+    }
+
+    public static boolean isGattError(int errorCode) {
+        return errorCode > 0 && errorCode < 1000;
+    }
 }

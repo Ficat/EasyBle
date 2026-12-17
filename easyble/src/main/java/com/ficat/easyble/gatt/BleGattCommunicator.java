@@ -132,7 +132,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
      */
     private BlePhyPreferenceCallback mPhyPreferenceCallback;
 
-    private BluetoothGatt mGatt;
+    private volatile BluetoothGatt mGatt;
     private long mConnTimeout;
     private int mConnRetryCount;
     private long mConnRetryDelay;
@@ -144,6 +144,8 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
      * 2.If auto-connection, connection retry will be invalid.
      * 3.Auto-connection does not work after bluetooth-off
      * 4.Calling #disconnect() will cancel current auto-connection
+     * 5.If service discovery fails to start or completes with an error, auto-connection
+     * will be canceled
      * </p>
      */
     private volatile boolean mAutoConnect;
@@ -153,6 +155,10 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     private final Object mOperationLock = new Object(); // The lock used to operation
     private final Queue<BaseOperation> mOperationQueue; // Operation queue
     private boolean mOperationExecuting = false; // Current operation is in progress?
+
+    enum DisconnectReason {
+        USER_REQUESTED, SERVICE_DISCOVERY_FAILED_TO_START, SERVICE_DISCOVERY_FAILED
+    }
 
     BleGattCommunicator(BleDevice device) {
         if (device == null) {
@@ -393,20 +399,30 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         return gatt;
     }
 
-    void disconnect(boolean closeGattImmediatelyIfConnected, boolean callbackEnabled) {
+    void destroy(boolean callbackEnabledOnDestroy) {
+        disconnect(true, callbackEnabledOnDestroy);
+        if (!callbackEnabledOnDestroy) {
+            mHandler.removeCallbacksAndMessages(null);
+        }
+    }
+
+    private void disconnect(boolean closeGattImmediatelyIfConnected, boolean callbackEnabled, DisconnectReason callReason) {
         synchronized (mConnectionLock) {
             if (isDisconnected()) {
                 return;
             }
+
             // Cancel connection-retry
             mHandler.removeMessages(MSG_WHAT_CONNECTION_RETRY);
-            if (mGatt == null) {
-                return;
+            // mGatt is null during connection-retry
+            if (mGatt != null) {
+                mGatt.disconnect();
             }
-            mGatt.disconnect();
+
             boolean connecting = isConnecting();
             boolean connected = isConnected();
             boolean shouldCloseGattOnConnected = connected && closeGattImmediatelyIfConnected;
+
             // 1.If connecting, shouldCloseGattOnConnected, close gatt.
             // 2.For auto-connection, once we call disconnect() manually, it means we no longer
             // expect auto-connection, so close gatt and reset autoConnect
@@ -418,7 +434,9 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                 mHandler.removeMessages(MSG_WHAT_DISCOVER_SERVICES_DELAY);
                 BleConnectCallback callback = mConnectCallback;
                 refreshDeviceCache();
-                mGatt.close();
+                if (mGatt != null) {
+                    mGatt.close();
+                }
                 mGatt = null;
                 stopAndClearOperations();
                 clearAllCallbacks();
@@ -434,7 +452,13 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                             return;
                         }
                         if (connecting) {
-                            callback.onConnectionFailed(BleErrorCodes.CONNECTION_CANCELED, mDevice);
+                            if (callReason == DisconnectReason.SERVICE_DISCOVERY_FAILED_TO_START) {
+                                callback.onConnectionFailed(BleErrorCodes.SERVICE_DISCOVERY_START_FAILED, mDevice);
+                            } else if (callReason == DisconnectReason.SERVICE_DISCOVERY_FAILED) {
+                                callback.onConnectionFailed(BleErrorCodes.SERVICE_DISCOVERY_FAILED, mDevice);
+                            } else {
+                                callback.onConnectionFailed(BleErrorCodes.CONNECTION_CANCELED, mDevice);
+                            }
                         } else if (connected) {
                             callback.onDisconnected(mDevice, BluetoothGatt.GATT_SUCCESS);
                         }
@@ -442,6 +466,11 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                 });
             }
         }
+    }
+
+
+    void disconnect(boolean closeGattImmediatelyIfConnected, boolean callbackEnabled) {
+        disconnect(closeGattImmediatelyIfConnected, callbackEnabled, DisconnectReason.USER_REQUESTED);
     }
 
     void enableNotify(UUID serviceUuid, UUID notifyUuid, BleNotifyCallback callback) {
@@ -613,6 +642,12 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         tryNextOperation();
     }
 
+    private boolean isCurrentOperation(BaseOperation operation) {
+        synchronized (mOperationLock) {
+            return mOperationExecuting && mOperationQueue.peek() == operation;
+        }
+    }
+
     private void tryNextOperation() {
         synchronized (mOperationLock) {
             if (mOperationExecuting) {
@@ -625,33 +660,43 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
             mOperationExecuting = true;
             boolean started = false;
             long timeoutMillis = BleManager.getInstance().getGattOperationTimeout();
-            if (operation instanceof Read) {
-                started = read((Read) operation);
-            } else if (operation instanceof Write) {
-                started = write((Write) operation);
-            } else if (operation instanceof WriteBatch) {
-                WriteBatch wb = (WriteBatch) operation;
-                started = writeByBatch(wb);
-                // We should calculate a max timeout duration
-                timeoutMillis = wb.mBatchNum * BleManager.getInstance().getGattOperationTimeout() +
-                        (wb.mBatchNum - 1) * wb.mBatchInterval;
-            } else if (operation instanceof MtuSet) {
-                started = requestMtu((MtuSet) operation);
-            } else if (operation instanceof RssiRead) {
-                started = readRssi((RssiRead) operation);
-            } else if (operation instanceof Notify) {
-                int ret = notify((Notify) operation);
-                started = ret == NOTIFY_STARTED;
-            } else if (operation instanceof DescriptorWrite) {
-                started = descriptorWrite((DescriptorWrite) operation);
-            } else if (operation instanceof DescriptorRead) {
-                started = descriptorRead((DescriptorRead) operation);
-            } else if (operation instanceof PhyRead) {
-                started = readPhy((PhyRead) operation);
-            } else if (operation instanceof PhyPreferenceSet) {
-                started = setPreferencePhy((PhyPreferenceSet) operation);
-            } else if (operation instanceof ConnectionPrioritySet) {
-                started = requestConnectionPriority((ConnectionPrioritySet) operation);
+            try {
+                if (operation instanceof Read) {
+                    started = read((Read) operation);
+                } else if (operation instanceof Write) {
+                    started = write((Write) operation);
+                } else if (operation instanceof WriteBatch) {
+                    WriteBatch wb = (WriteBatch) operation;
+                    started = writeByBatch(wb);
+                    // We should calculate a max timeout duration
+                    timeoutMillis = wb.mBatchNum * BleManager.getInstance().getGattOperationTimeout() +
+                            (wb.mBatchNum - 1) * wb.mBatchInterval;
+                } else if (operation instanceof MtuSet) {
+                    started = requestMtu((MtuSet) operation);
+                } else if (operation instanceof RssiRead) {
+                    started = readRssi((RssiRead) operation);
+                } else if (operation instanceof Notify) {
+                    int ret = notify((Notify) operation);
+                    started = ret == NOTIFY_STARTED;
+                } else if (operation instanceof DescriptorWrite) {
+                    started = descriptorWrite((DescriptorWrite) operation);
+                } else if (operation instanceof DescriptorRead) {
+                    started = descriptorRead((DescriptorRead) operation);
+                } else if (operation instanceof PhyRead) {
+                    started = readPhy((PhyRead) operation);
+                } else if (operation instanceof PhyPreferenceSet) {
+                    started = setPreferencePhy((PhyPreferenceSet) operation);
+                } else if (operation instanceof ConnectionPrioritySet) {
+                    started = requestConnectionPriority((ConnectionPrioritySet) operation);
+                }
+            } catch (Exception e) {
+                Logger.e("tryNextOperation error: " + e);
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        dispatchOperationError(operation, e);
+                    }
+                });
             }
             if (started) {
                 Message msg = Message.obtain();
@@ -668,66 +713,108 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
 
     private void onOperationTimeout(BaseOperation operation) {
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
-                return;
-            }
-            BaseOperation head = mOperationQueue.peek();
-            if (head != operation) {
+            if (!mOperationExecuting || mOperationQueue.peek() != operation) {
                 return;
             }
             mOperationQueue.poll();
             mOperationExecuting = false;
-            if (operation instanceof ConnectionPrioritySet) {
-                // No any callback will be triggered after requesting connection
-                // priority. so we consider this request succeed.
-                ConnectionPrioritySet cps = (ConnectionPrioritySet) operation;
-                cps.mBleConnectionPriorityCallback.onConnectionPriorityRequestSuccess(
-                        cps.mConnectionPriority, mDevice);
-            } else if (operation instanceof DescriptorRead) {
-                DescriptorRead dr = ((DescriptorRead) operation);
-                dr.mBleDescriptorReadCallback.onDescriptorReadFailed(BleErrorCodes.TIMEOUT,
-                        dr.mDescriptorUuid, mDevice);
-            } else if (operation instanceof DescriptorWrite) {
-                DescriptorWrite dw = ((DescriptorWrite) operation);
-                dw.mBleDescriptorWriteCallback.onDescriptorWriteFailed(BleErrorCodes.TIMEOUT,
-                        dw.mData, dw.mDescriptorUuid, mDevice);
-            } else if (operation instanceof MtuSet) {
-                MtuSet ms = ((MtuSet) operation);
-                ms.mBleMtuCallback.onMtuFailed(BleErrorCodes.TIMEOUT, mDevice);
-            } else if (operation instanceof Notify) {
-                Notify notify = ((Notify) operation);
-                if (notify.mEnable) {
-                    notify.mBleNotifyCallback.onNotifyFailed(BleErrorCodes.TIMEOUT,
-                            notify.mNotifyUuid, mDevice);
-                }
-            } else if (operation instanceof PhyPreferenceSet) {
-                PhyPreferenceSet pps = ((PhyPreferenceSet) operation);
-                pps.mBlePhyPreferenceCallback.onPhyPreferenceSetFailed(BleErrorCodes.TIMEOUT, mDevice);
-                mPhyPreferenceCallback = pps.mBlePhyPreferenceCallback;
-            } else if (operation instanceof PhyRead) {
-                PhyRead pr = ((PhyRead) operation);
-                pr.mBlePhyReadCallback.onPhyReadFailed(BleErrorCodes.TIMEOUT, mDevice);
-            } else if (operation instanceof Read) {
-                Read read = ((Read) operation);
-                read.mBleReadCallback.onReadFailed(BleErrorCodes.TIMEOUT, read.mReadUuid, mDevice);
-            } else if (operation instanceof RssiRead) {
-                RssiRead rr = ((RssiRead) operation);
-                rr.mBleRssiCallback.onRssiFailed(BleErrorCodes.TIMEOUT, mDevice);
-            } else if (operation instanceof Write) {
-                Write write = ((Write) operation);
-                write.mBleWriteCallback.onWriteFailed(BleErrorCodes.TIMEOUT, write.mData,
-                        write.mWriteUuid, mDevice);
-            } else if (operation instanceof WriteBatch) {
-                WriteBatch wb = ((WriteBatch) operation);
-                mHandler.removeMessages(MSG_WHAT_WRITE_BATCH_DELAY);
-                // Current pack may not succeed, so - 1
-                int writtenBatchCount = wb.mBatchNum - wb.mBatchQueue.size() - 1;
-                int writtenLen = wb.mLengthPerBatch * writtenBatchCount;
-                wb.mBleWriteByBatchCallback.onWriteBatchFailed(BleErrorCodes.TIMEOUT, writtenLen,
-                        wb.mData, wb.mWriteUuid, mDevice);
-            }
         }
+        dispatchOperationTimeout(operation);
         tryNextOperation();
+    }
+
+    private void dispatchOperationError(BaseOperation operation, Exception exception) {
+        if (operation instanceof Read) {
+            Read read = (Read) operation;
+            read.mBleReadCallback.onReadFailed(BleErrorCodes.UNKNOWN, read.mReadUuid, mDevice);
+        } else if (operation instanceof Write) {
+            Write write = (Write) operation;
+            write.mBleWriteCallback.onWriteFailed(BleErrorCodes.UNKNOWN, write.mData, write.mWriteUuid, mDevice);
+        } else if (operation instanceof WriteBatch) {
+            WriteBatch wb = (WriteBatch) operation;
+            wb.mBleWriteByBatchCallback.onWriteBatchFailed(BleErrorCodes.UNKNOWN,
+                    0, wb.mData, wb.mWriteUuid, mDevice);
+        } else if (operation instanceof MtuSet) {
+            MtuSet mtuSet = (MtuSet) operation;
+            mtuSet.mBleMtuCallback.onMtuFailed(BleErrorCodes.UNKNOWN, mDevice);
+        } else if (operation instanceof RssiRead) {
+            RssiRead rssiRead = (RssiRead) operation;
+            rssiRead.mBleRssiCallback.onRssiFailed(BleErrorCodes.UNKNOWN, mDevice);
+        } else if (operation instanceof Notify) {
+            Notify notify = (Notify) operation;
+            if (notify.mEnable && notify.mBleNotifyCallback != null) {
+                notify.mBleNotifyCallback.onNotifyFailed(BleErrorCodes.UNKNOWN, notify.mNotifyUuid, mDevice);
+            }
+        } else if (operation instanceof DescriptorWrite) {
+            DescriptorWrite descriptorWrite = (DescriptorWrite) operation;
+            descriptorWrite.mBleDescriptorWriteCallback.onDescriptorWriteFailed(BleErrorCodes.UNKNOWN,
+                    descriptorWrite.mData, descriptorWrite.mDescriptorUuid, mDevice);
+        } else if (operation instanceof DescriptorRead) {
+            DescriptorRead descriptorRead = (DescriptorRead) operation;
+            descriptorRead.mBleDescriptorReadCallback.onDescriptorReadFailed(BleErrorCodes.UNKNOWN,
+                    descriptorRead.mDescriptorUuid, mDevice);
+        } else if (operation instanceof PhyRead) {
+            PhyRead phyRead = (PhyRead) operation;
+            phyRead.mBlePhyReadCallback.onPhyReadFailed(BleErrorCodes.UNKNOWN, mDevice);
+        } else if (operation instanceof PhyPreferenceSet) {
+            PhyPreferenceSet phyPreferenceSet = (PhyPreferenceSet) operation;
+            phyPreferenceSet.mBlePhyPreferenceCallback.onPhyPreferenceSetFailed(BleErrorCodes.UNKNOWN, mDevice);
+        } else if (operation instanceof ConnectionPrioritySet) {
+            ConnectionPrioritySet connectionPrioritySet = (ConnectionPrioritySet) operation;
+            connectionPrioritySet.mBleConnectionPriorityCallback.onConnectionPriorityFailed(BleErrorCodes.UNKNOWN, mDevice);
+        }
+    }
+
+    private void dispatchOperationTimeout(BaseOperation operation) {
+        if (operation instanceof ConnectionPrioritySet) {
+            // No any callback will be triggered after requesting connection
+            // priority. so we consider this request succeed.
+            ConnectionPrioritySet cps = (ConnectionPrioritySet) operation;
+            cps.mBleConnectionPriorityCallback.onConnectionPriorityRequestSuccess(
+                    cps.mConnectionPriority, mDevice);
+        } else if (operation instanceof DescriptorRead) {
+            DescriptorRead dr = ((DescriptorRead) operation);
+            dr.mBleDescriptorReadCallback.onDescriptorReadFailed(BleErrorCodes.TIMEOUT,
+                    dr.mDescriptorUuid, mDevice);
+        } else if (operation instanceof DescriptorWrite) {
+            DescriptorWrite dw = ((DescriptorWrite) operation);
+            dw.mBleDescriptorWriteCallback.onDescriptorWriteFailed(BleErrorCodes.TIMEOUT,
+                    dw.mData, dw.mDescriptorUuid, mDevice);
+        } else if (operation instanceof MtuSet) {
+            MtuSet ms = ((MtuSet) operation);
+            ms.mBleMtuCallback.onMtuFailed(BleErrorCodes.TIMEOUT, mDevice);
+        } else if (operation instanceof Notify) {
+            Notify notify = ((Notify) operation);
+            if (notify.mEnable && notify.mBleNotifyCallback != null) {
+                notify.mBleNotifyCallback.onNotifyFailed(BleErrorCodes.TIMEOUT,
+                        notify.mNotifyUuid, mDevice);
+            }
+        } else if (operation instanceof PhyPreferenceSet) {
+            PhyPreferenceSet pps = ((PhyPreferenceSet) operation);
+            pps.mBlePhyPreferenceCallback.onPhyPreferenceSetFailed(BleErrorCodes.TIMEOUT, mDevice);
+            mPhyPreferenceCallback = pps.mBlePhyPreferenceCallback;
+        } else if (operation instanceof PhyRead) {
+            PhyRead pr = ((PhyRead) operation);
+            pr.mBlePhyReadCallback.onPhyReadFailed(BleErrorCodes.TIMEOUT, mDevice);
+        } else if (operation instanceof Read) {
+            Read read = ((Read) operation);
+            read.mBleReadCallback.onReadFailed(BleErrorCodes.TIMEOUT, read.mReadUuid, mDevice);
+        } else if (operation instanceof RssiRead) {
+            RssiRead rr = ((RssiRead) operation);
+            rr.mBleRssiCallback.onRssiFailed(BleErrorCodes.TIMEOUT, mDevice);
+        } else if (operation instanceof Write) {
+            Write write = ((Write) operation);
+            write.mBleWriteCallback.onWriteFailed(BleErrorCodes.TIMEOUT, write.mData,
+                    write.mWriteUuid, mDevice);
+        } else if (operation instanceof WriteBatch) {
+            WriteBatch wb = ((WriteBatch) operation);
+            mHandler.removeMessages(MSG_WHAT_WRITE_BATCH_DELAY);
+            // Current pack may not succeed, so - 1
+            int writtenBatchCount = wb.mBatchNum - wb.mBatchQueue.size() - 1;
+            int writtenLen = wb.mLengthPerBatch * writtenBatchCount;
+            wb.mBleWriteByBatchCallback.onWriteBatchFailed(BleErrorCodes.TIMEOUT, writtenLen,
+                    wb.mData, wb.mWriteUuid, mDevice);
+        }
     }
 
     private int notify(Notify operation) {
@@ -816,8 +903,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         if (enable) {
             if (BluetoothGattUtils.isCharacteristicNotifiable(characteristic)) {
                 descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-            }
-            if (BluetoothGattUtils.isCharacteristicIndicative(characteristic)) {
+            } else if (BluetoothGattUtils.isCharacteristicIndicative(characteristic)) {
                 descriptor.setValue(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE);
             }
         } else {
@@ -1008,8 +1094,11 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                 final byte[] next = operation.mBatchQueue.poll();
                 // All batches have been written
                 if (next == null) {
-                    operation.mBleWriteByBatchCallback.onWriteBatchSuccess(operation.mData,
-                            characteristicUuid, device);
+                    if (finishOperation()) {
+                        operation.mBleWriteByBatchCallback.onWriteBatchSuccess(operation.mData,
+                                characteristicUuid, device);
+                        tryNextOperation();
+                    }
                     return;
                 }
                 // Write the next batch
@@ -1037,6 +1126,9 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                                 }
                                 return;
                             }
+                            if (!isCurrentOperation(operation)) {
+                                return;
+                            }
                             writeData(gattChar, next, operation.mBleWriteCallback);
                         }
                     });
@@ -1060,7 +1152,20 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         operation.mBleWriteCallback = writeCallback;
 
         byte[] d = operation.mBatchQueue.poll();
-        return d != null && writeData(characteristic, d, writeCallback);
+        if (d == null) {
+            mHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onWriteBatchFailed(BleErrorCodes.UNKNOWN, 0, writeData, writeUuid, mDevice);
+                }
+            });
+            return false;
+        }
+        boolean ret = writeData(characteristic, d, writeCallback);
+        // If 'ret' is false, BleWriteCallback#onWriteFailed will be called back, and in this
+        // method we have handled onWriteBatchFailed and tryNextOperation, so here no matter
+        // 'ret' is true or false, return true directly
+        return true;
     }
 
     private boolean writeData(BluetoothGattCharacteristic characteristic,
@@ -1077,16 +1182,21 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
             return false;
         }
         // Write data
-        if (!characteristic.setValue(data) || !mGatt.writeCharacteristic(characteristic)) {
+        boolean success = false;
+        try {
+            success = characteristic.setValue(data) && mGatt.writeCharacteristic(characteristic);
+        } catch (Exception e) {
+            Logger.e("Write data error: " + e);
+        }
+        if (!success) {
             mHandler.post(new Runnable() {
                 @Override
                 public void run() {
                     callback.onWriteFailed(BleErrorCodes.UNKNOWN, data, characteristic.getUuid(), mDevice);
                 }
             });
-            return false;
         }
-        return true;
+        return success;
     }
 
     private boolean descriptorWrite(DescriptorWrite operation) {
@@ -1297,12 +1407,29 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
 
     private boolean requestConnectionPriority(ConnectionPrioritySet operation) {
         int connPriority = operation.mConnectionPriority;
+        BleConnectionPriorityCallback callback = operation.mBleConnectionPriorityCallback;
         boolean connected = mGatt != null && isConnected();
         boolean versionSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP;
         if (!connected || !versionSupported) {
+            mHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onConnectionPriorityFailed(!connected ? BleErrorCodes.CONNECTION_NOT_ESTABLISHED :
+                            BleErrorCodes.API_VERSION_NOT_SUPPORTED, mDevice);
+                }
+            });
             return false;
         }
-        return mGatt.requestConnectionPriority(connPriority);
+        if (!mGatt.requestConnectionPriority(connPriority)) {
+            mHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onConnectionPriorityFailed(BleErrorCodes.UNKNOWN, mDevice);
+                }
+            });
+            return false;
+        }
+        return true;
     }
 
     void onBluetoothBondStateChanged(int newState, int previousState) {
@@ -1359,15 +1486,19 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         synchronized (mConnectionLock) {
             if (mConnState == CONNECTED_BUT_SERVICES_NOT_DISCOVERED && mGatt != null &&
                     mGatt.getDevice().getBondState() != BluetoothDevice.BOND_BONDING) {
-                Logger.d("Start discovering services");
-                mGatt.discoverServices();
-                mConnState = CONNECTED_AND_SERVICES_DISCOVERING;
+                boolean started = mGatt.discoverServices();
+                Logger.d("Start discovering services, started = " + started);
+                if (started) {
+                    mConnState = CONNECTED_AND_SERVICES_DISCOVERING;
+                } else {
+                    disconnect(true, true, DisconnectReason.SERVICE_DISCOVERY_FAILED_TO_START);
+                }
             }
         }
     }
 
-    private void onAutoConnectionDisconnected(BluetoothGatt gatt, int gattStatus) {
-        if (!mAutoConnect) {
+    private void onAutoConnectionDisconnected(int gattStatus) {
+        if (isDisconnected() || !mAutoConnect) {
             return;
         }
         boolean connecting = isConnecting();
@@ -1400,8 +1531,8 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         });
     }
 
-    private void onDirectConnectionDisconnected(BluetoothGatt gatt, int gattStatus) {
-        if (mAutoConnect) {
+    private void onDirectConnectionDisconnected(int gattStatus) {
+        if (isDisconnected() || mAutoConnect) {
             return;
         }
         boolean connecting = isConnecting();
@@ -1415,7 +1546,9 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         ConnectionRetry connRetry = new ConnectionRetry(mConnTimeout,
                 mConnRetryCount, mConnRetryDelay, mAutoConnect, callback);
         refreshDeviceCache();
-        gatt.close();
+        if (mGatt != null) {
+            mGatt.close();
+        }
         mGatt = null;
         stopAndClearOperations();
         clearAllCallbacks();
@@ -1425,18 +1558,21 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
             boolean retry = connRetry.mRetryCount > 0 && connRetry.mConnectCallback != null;
             if (retry) {
                 // During the connection retry wait period, connection state remains
-                // CONNECTING, and do not call #onConnectionFailed()
+                // CONNECTING, and we should keep ConnectCallback so that we can invoke
+                // onConnectionFailed when the Bluetooth is off or disconnect() is called.
                 mConnState = CONNECTING;
+                mConnectCallback = connRetry.mConnectCallback;
                 Message msg = Message.obtain();
                 msg.what = MSG_WHAT_CONNECTION_RETRY;
                 msg.obj = connRetry;
-                mHandler.sendMessageDelayed(msg, mConnRetryDelay);
+                mHandler.sendMessageDelayed(msg, connRetry.mRetryDelay);
             } else {
                 mHandler.post(new Runnable() {
                     @Override
                     public void run() {
                         if (callback != null) {
-                            callback.onConnectionFailed(gattStatus, mDevice);
+                            callback.onConnectionFailed(gattStatus == BluetoothGatt.GATT_SUCCESS
+                                    ? BleErrorCodes.UNKNOWN : gattStatus, mDevice);
                         }
                     }
                 });
@@ -1457,11 +1593,10 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
         super.onConnectionStateChange(gatt, status, newState);
         Logger.d("onConnectionStateChange --  status=" + status + "   newState=" + newState);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
-            return;
-        }
         synchronized (mConnectionLock) {
+            if (gatt != mGatt) {
+                return;
+            }
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 switch (newState) {
                     case BluetoothProfile.STATE_CONNECTED:
@@ -1484,9 +1619,9 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                         break;
                     case BluetoothProfile.STATE_DISCONNECTED:
                         if (mAutoConnect) {
-                            onAutoConnectionDisconnected(gatt, status);
+                            onAutoConnectionDisconnected(status);
                         } else {
-                            onDirectConnectionDisconnected(gatt, status);
+                            onDirectConnectionDisconnected(status);
                         }
                         break;
                 }
@@ -1494,14 +1629,14 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
             }
             if (mAutoConnect) {
                 if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    onAutoConnectionDisconnected(gatt, status);
+                    onAutoConnectionDisconnected(status);
                 } else {
                     // do nothing
                 }
             } else {
                 // If not auto-connect and gatt status is not GATT_SUCCESS (regardless
                 // of newState), close gatt
-                onDirectConnectionDisconnected(gatt, status);
+                onDirectConnectionDisconnected(status);
             }
         }
     }
@@ -1509,13 +1644,12 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onServicesDiscovered(BluetoothGatt gatt, int status) {
         super.onServicesDiscovered(gatt, status);
-        Logger.d("onServicesDiscovered");
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
+        Logger.d("onServicesDiscovered");
         synchronized (mConnectionLock) {
-            if (!isConnecting()) {
+            if (gatt != mGatt || mConnState != CONNECTED_AND_SERVICES_DISCOVERING) {
                 return;
             }
             mHandler.removeMessages(MSG_WHAT_CONNECTION_TIMEOUT);
@@ -1532,7 +1666,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                     }
                 });
             } else {
-                gatt.disconnect();
+                disconnect(true, true, DisconnectReason.SERVICE_DISCOVERY_FAILED);
             }
         }
     }
@@ -1540,6 +1674,9 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onServiceChanged(BluetoothGatt gatt) {
         super.onServiceChanged(gatt);
+        if (gatt != mGatt) {
+            return;
+        }
         Logger.d("onServiceChanged, now disconnect from the remote device");
         // Now all services and characteristics are invalid, disconnect current connection
         disconnect(true, true);
@@ -1548,8 +1685,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
         super.onCharacteristicRead(gatt, characteristic, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         UUID serviceUuid = characteristic.getService().getUuid();
@@ -1558,7 +1694,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         byte[] data = characteristic.getValue();
 
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1589,8 +1725,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onCharacteristicWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
         super.onCharacteristicWrite(gatt, characteristic, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         UUID serviceUuid = characteristic.getService().getUuid();
@@ -1598,7 +1733,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
         byte[] data = characteristic.getValue();
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1607,18 +1742,23 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                 if (!operation.mServiceUuid.equals(serviceUuid) || !operation.mWriteUuid.equals(charUuid)) {
                     return;
                 }
-                if (baseOperation instanceof Write) { // just write once
+                if (operation instanceof Write) { // just write once
                     // Current operation finished, so remove it from the queue
                     mHandler.removeMessages(MSG_WHAT_OPERATION_TIMEOUT, operation);
                     mOperationQueue.poll();
                     mOperationExecuting = false;
-                } else if (baseOperation instanceof WriteBatch) { // write multiple times
+                } else if (operation instanceof WriteBatch) { // write multiple times
                     // Do nothing
                 }
                 BleWriteCallback callback = operation.getBleWriteCallback();
                 mHandler.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (operation instanceof WriteBatch) {
+                            if (!isCurrentOperation(operation)) {
+                                return;
+                            }
+                        }
                         if (success) {
                             callback.onWriteSuccess(data, charUuid, mDevice);
                         } else {
@@ -1636,8 +1776,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
         super.onCharacteristicChanged(gatt, characteristic);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         UUID serviceUuid = characteristic.getService().getUuid();
@@ -1656,8 +1795,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onDescriptorRead(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
         super.onDescriptorRead(gatt, descriptor, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         UUID serviceUuid = descriptor.getCharacteristic().getService().getUuid();
@@ -1667,7 +1805,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
 
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1700,8 +1838,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
         super.onDescriptorWrite(gatt, descriptor, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         UUID serviceUuid = descriptor.getCharacteristic().getService().getUuid();
@@ -1711,7 +1848,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
 
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1758,12 +1895,14 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
                     if (identify == null) {
                         identify = new OperationIdentify(serviceUuid, charUuid);
                     }
-                    mNotifyCallbackMap.put(identify, operation.mBleNotifyCallback);
+                    if (success) {
+                        mNotifyCallbackMap.put(identify, operation.mBleNotifyCallback);
+                    }
                 } else {
                     if (!isDisabledValue) {
                         return;
                     }
-                    if (identify != null) {
+                    if (identify != null && success) {
                         mNotifyCallbackMap.remove(identify);
                     }
                 }
@@ -1792,12 +1931,11 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onReadRemoteRssi(BluetoothGatt gatt, final int rssi, int status) {
         super.onReadRemoteRssi(gatt, rssi, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1825,8 +1963,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onMtuChanged(BluetoothGatt gatt, final int mtu, int status) {
         super.onMtuChanged(gatt, mtu, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
@@ -1835,7 +1972,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
             mCurrentMtu = newMtu;
         }
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1863,8 +2000,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onPhyUpdate(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
         super.onPhyUpdate(gatt, txPhy, rxPhy, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
@@ -1884,7 +2020,7 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
         }
 
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();
@@ -1913,13 +2049,12 @@ public final class BleGattCommunicator extends BluetoothGattCallback {
     @Override
     public void onPhyRead(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
         super.onPhyRead(gatt, txPhy, rxPhy, status);
-        String address = gatt.getDevice().getAddress();
-        if (mDevice == null || !address.equals(mDevice.getAddress())) {
+        if (gatt != mGatt) {
             return;
         }
         boolean success = status == BluetoothGatt.GATT_SUCCESS;
         synchronized (mOperationLock) {
-            if (!mOperationExecuting) {
+            if (gatt != mGatt || !mOperationExecuting) {
                 return;
             }
             BaseOperation baseOperation = mOperationQueue.peek();

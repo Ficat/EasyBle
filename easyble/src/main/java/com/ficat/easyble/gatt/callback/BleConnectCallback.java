@@ -41,6 +41,8 @@ public interface BleConnectCallback {
      *                {@link com.ficat.easyble.BleErrorCodes#TIMEOUT}
      *                {@link com.ficat.easyble.BleErrorCodes#CONNECTION_CANCELED}
      *                {@link com.ficat.easyble.BleErrorCodes#CONNECTION_ALREADY_STARTED_OR_ESTABLISHED}
+     *                {@link com.ficat.easyble.BleErrorCodes#SERVICE_DISCOVERY_START_FAILED}
+     *                {@link com.ficat.easyble.BleErrorCodes#SERVICE_DISCOVERY_FAILED}
      *                {@link com.ficat.easyble.BleErrorCodes#UNKNOWN}.
      *                Or it belongs to gatt error codes, like
      *                {@link com.ficat.easyble.BleErrorCodes#GATT_INSUFFICIENT_AUTHORIZATION},

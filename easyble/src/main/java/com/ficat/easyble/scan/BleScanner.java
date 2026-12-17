@@ -34,10 +34,10 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
     private final BluetoothAdapter mBluetoothAdapter;
     private BluetoothAdapter.LeScanCallback mLeScanCallback;//sdk<21 uses this scan callback
     private ScanCallback mScanCallback;//SDK>=21 uses this scan callback
-    private BleScanCallback mBleScanCallback;//all sdk version uses this scan callback
-    private BluetoothLeScanner mBluetoothLeScanner;
+    private volatile BleScanCallback mBleScanCallback;//all sdk version uses this scan callback
     private List<BleScanFilter> mScanFilters;
     private volatile boolean mScanning;
+    private volatile boolean mDestroyed = false;
     private final Handler mHandler;
     private final Runnable mScanTimeoutRunnable = new Runnable() {
         @Override
@@ -58,6 +58,12 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
 
     @Override
     public void startScan(long scanPeriod, List<BleScanFilter> scanFilters, final BleScanCallback callback) {
+        if (mDestroyed) {
+            return;
+        }
+        if (callback == null) {
+            throw new IllegalArgumentException("Callback is null");
+        }
         if (!BleManager.isBluetoothEnabled()) {
             callback.onScanFailed(BleErrorCodes.BLUETOOTH_OFF);
             return;
@@ -67,22 +73,31 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
             return;
         }
         synchronized (this) {
+            if (mDestroyed) {
+                return;
+            }
+
             if (mScanning) {
                 callback.onScanFailed(BleErrorCodes.SCAN_ALREADY_STARTED);
                 return;
             }
             mBleScanCallback = callback;
             mScanFilters = scanFilters;
-            mScanning = sdkVersionLowerThan21() ? scanByOldApi() : scanByNewApi();
-            if (mBleScanCallback != null) {
-                if (mScanning) {
-                    mBleScanCallback.onScanStarted();
-                } else {
-                    mBleScanCallback.onScanFailed(BleErrorCodes.UNKNOWN);
-                }
+            try {
+                mScanning = sdkVersionLowerThan21() ? scanByOldApi() : scanByNewApi();
+            } catch (Exception e) {
+                mScanning = false;
+                Logger.e("Start scan failed: " + e);
             }
             if (mScanning) {
                 mHandler.postDelayed(mScanTimeoutRunnable, scanPeriod > 0 ? scanPeriod : SCAN_PERIOD_DEFAULT);
+                callback.onScanStarted();
+            } else {
+                mBleScanCallback = null;
+                mScanFilters = null;
+                mLeScanCallback = null;
+                mScanCallback = null;
+                callback.onScanFailed(BleErrorCodes.UNKNOWN);
             }
         }
     }
@@ -98,26 +113,32 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
             if (mBluetoothAdapter == null || !mScanning) {
                 return;
             }
-            if (sdkVersionLowerThan21()) {
-                if (mLeScanCallback != null) {
-                    mBluetoothAdapter.stopLeScan(mLeScanCallback);
+            try {
+                if (sdkVersionLowerThan21()) {
+                    if (mLeScanCallback != null) {
+                        mBluetoothAdapter.stopLeScan(mLeScanCallback);
+                    }
+                } else {
+                    // If bluetooth is turned off, stopScan() will throw an exception
+                    BluetoothLeScanner scanner = mBluetoothAdapter.getBluetoothLeScanner();
+                    if (scanner != null && mBluetoothAdapter.isEnabled() && mScanCallback != null) {
+                        scanner.stopScan(mScanCallback);
+                    }
                 }
-            } else {
-                // If bluetooth is turned off, stopScan() will throw an exception
-                if (mBluetoothLeScanner != null && mBluetoothAdapter.isEnabled() && mScanCallback != null) {
-                    mBluetoothLeScanner.stopScan(mScanCallback);
-                }
+            } catch (Exception e) {
+                Logger.e("Stop scan failed: " + e);
             }
             // reset params
             mScanning = false;
             mScanFilters = null;
-            if (mBleScanCallback != null) {
-                if (callbackScanFinished) {
-                    mBleScanCallback.onScanFinished();
-                }
-                mBleScanCallback = null;
-            }
+            mLeScanCallback = null;
+            mScanCallback = null;
             mHandler.removeCallbacks(mScanTimeoutRunnable);
+            BleScanCallback callback = mBleScanCallback;
+            mBleScanCallback = null;
+            if (callback != null && callbackScanFinished) {
+                callback.onScanFinished();
+            }
         }
     }
 
@@ -135,30 +156,35 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
 
     @Override
     public void destroy(boolean callbackEnabledOnDestroy) {
+        mDestroyed = true;
         stopScan(callbackEnabledOnDestroy);
-        // Remove scan period delayed message
-        mHandler.removeCallbacksAndMessages(null);
     }
 
     private boolean scanByOldApi() {
         if (mBluetoothAdapter == null || !mBluetoothAdapter.isEnabled()) {
             return false;
         }
-        if (mLeScanCallback == null) {
-            mLeScanCallback = new BluetoothAdapter.LeScanCallback() {
-                @Override
-                public void onLeScan(final BluetoothDevice device, final int rssi, final byte[] scanRecord) {
-                    BleScanRecord bleScanRecord = BleScanRecord.parseFromBytes(scanRecord);
-                    if (!matchFilterList(device.getName(), device.getAddress(), bleScanRecord.getServiceUuids())) {
-                        return;
-                    }
-                    if (mBleScanCallback != null) {
-                        BleDevice bleDevice = BleDeviceAccessor.newBleDevice(device, mAccessorKey);
-                        mBleScanCallback.onScanning(bleDevice, rssi, scanRecord);
-                    }
+        mLeScanCallback = new BluetoothAdapter.LeScanCallback() {
+            @Override
+            public void onLeScan(final BluetoothDevice device, final int rssi, final byte[] scanRecord) {
+                if (!mScanning || mLeScanCallback != this) {
+                    return;
                 }
-            };
-        }
+
+                BleScanCallback callback = mBleScanCallback;
+                if (callback == null) {
+                    return;
+                }
+
+                BleScanRecord bleScanRecord = BleScanRecord.parseFromBytes(scanRecord);
+                if (!matchFilterList(bleScanRecord.getDeviceName(), device.getAddress(), bleScanRecord.getServiceUuids())) {
+                    return;
+                }
+
+                BleDevice bleDevice = BleDeviceAccessor.newBleDevice(device, mAccessorKey);
+                callback.onScanning(bleDevice, rssi, scanRecord);
+            }
+        };
         UUID[] uuids = null;
         if (mScanFilters != null) {
             for (BleScanFilter filter : mScanFilters) {
@@ -178,66 +204,69 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
         if (mBluetoothAdapter == null || !mBluetoothAdapter.isEnabled()) {
             return false;
         }
-        if (mScanCallback == null) {
-            mScanCallback = new ScanCallback() {
-                @Override
-                public void onScanResult(int callbackType, final ScanResult result) {
-                    super.onScanResult(callbackType, result);
-                    ScanRecord scanRecord = result.getScanRecord();
-                    BluetoothDevice device = result.getDevice();
-                    if (!matchFilterList(device.getName(), device.getAddress(),
-                            scanRecord == null ? null : scanRecord.getServiceUuids())) {
-                        return;
-                    }
-                    if (mBleScanCallback == null) {
-                        return;
-                    }
-                    byte[] scanBytes = (result.getScanRecord() == null) ? new byte[]{} : result.getScanRecord().getBytes();
-                    BleDevice bleDevice = BleDeviceAccessor.newBleDevice(result.getDevice(), mAccessorKey);
-                    mBleScanCallback.onScanning(bleDevice, result.getRssi(), scanBytes);
+        mScanCallback = new ScanCallback() {
+            @Override
+            public void onScanResult(int callbackType, final ScanResult result) {
+                super.onScanResult(callbackType, result);
+                if (!mScanning || mScanCallback != this) {
+                    return;
                 }
 
-                @Override
-                public void onBatchScanResults(List<ScanResult> results) {
-                    for (ScanResult sr : results) {
-                        Logger.i("Batch scan results: " + sr.toString());
-                    }
+                BleScanCallback callback = mBleScanCallback;
+                if (callback == null) {
+                    return;
                 }
 
-                @Override
-                public void onScanFailed(int errorCode) {
-                    BleScanCallback callback = null;
-                    if (mScanning && mBleScanCallback != null) {
-                        callback = mBleScanCallback;
-                    }
-                    stopScan(false);
-                    if (callback == null) {
-                        return;
-                    }
-                    switch (errorCode) {
-                        case ScanCallback.SCAN_FAILED_ALREADY_STARTED:
-                            callback.onScanFailed(BleErrorCodes.SCAN_ALREADY_STARTED);
-                            break;
-                        case ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY:
-                            callback.onScanFailed(BleErrorCodes.SCAN_TOO_FREQUENTLY);
-                            break;
-                        case ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED:
-                        case ScanCallback.SCAN_FAILED_INTERNAL_ERROR:
-                        case ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED:
-                        case ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES:
-                        default:
-                            callback.onScanFailed(BleErrorCodes.UNKNOWN);
-                            break;
-                    }
+                ScanRecord scanRecord = result.getScanRecord();
+                BluetoothDevice device = result.getDevice();
+                if (!matchFilterList(scanRecord == null ? device.getName() : scanRecord.getDeviceName(),
+                        device.getAddress(),
+                        scanRecord == null ? null : scanRecord.getServiceUuids())) {
+                    return;
                 }
-            };
-        }
-        if (mBluetoothLeScanner == null) {
-            mBluetoothLeScanner = mBluetoothAdapter.getBluetoothLeScanner();
-        }
+
+                byte[] scanBytes = (result.getScanRecord() == null) ? new byte[]{} : result.getScanRecord().getBytes();
+                BleDevice bleDevice = BleDeviceAccessor.newBleDevice(result.getDevice(), mAccessorKey);
+                callback.onScanning(bleDevice, result.getRssi(), scanBytes);
+            }
+
+            @Override
+            public void onBatchScanResults(List<ScanResult> results) {
+                for (ScanResult sr : results) {
+                    Logger.i("Batch scan results: " + sr.toString());
+                }
+            }
+
+            @Override
+            public void onScanFailed(int errorCode) {
+                if (!mScanning || mScanCallback != this) {
+                    return;
+                }
+                BleScanCallback callback = mBleScanCallback;
+                stopScan(false);
+                if (callback == null) {
+                    return;
+                }
+                switch (errorCode) {
+                    case ScanCallback.SCAN_FAILED_ALREADY_STARTED:
+                        callback.onScanFailed(BleErrorCodes.SCAN_ALREADY_STARTED);
+                        break;
+                    case ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY:
+                        callback.onScanFailed(BleErrorCodes.SCAN_TOO_FREQUENTLY);
+                        break;
+                    case ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED:
+                    case ScanCallback.SCAN_FAILED_INTERNAL_ERROR:
+                    case ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED:
+                    case ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES:
+                    default:
+                        callback.onScanFailed(BleErrorCodes.UNKNOWN);
+                        break;
+                }
+            }
+        };
 
         List<ScanFilter> scanFilterList = new ArrayList<>();
-        List<BleScanFilter> onlyFilterFuzzyNameScanFilterList = new ArrayList<>();
+        boolean hasOnlyFuzzyNameFilter = false;
         if (mScanFilters != null) {
             for (BleScanFilter filter : mScanFilters) {
                 String exactName = null, fuzzyName = null, address = null;
@@ -263,7 +292,7 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
                             .build());
                 }
                 if (!TextUtils.isEmpty(fuzzyName) && TextUtils.isEmpty(address) && uuid == null) {
-                    onlyFilterFuzzyNameScanFilterList.add(filter);
+                    hasOnlyFuzzyNameFilter = true;
                 }
             }
         }
@@ -278,7 +307,7 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
         // filters fuzzy names and screen is on (if screen-off and no any valid filter,
         // scan may be suspended), we set an empty filter when calling
         // BluetoothLeScanner#startScan() and handle all filters after receiving scan results
-        if (!onlyFilterFuzzyNameScanFilterList.isEmpty() && !isScreenOff) {
+        if (hasOnlyFuzzyNameFilter && !isScreenOff) {
             scanFilterList.clear();
         }
 
@@ -295,7 +324,11 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
                 .setScanMode((isScreenOff || isBackground) ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .build();
 
-        mBluetoothLeScanner.startScan(scanFilterList, scanSettings, mScanCallback);
+        BluetoothLeScanner scanner = mBluetoothAdapter.getBluetoothLeScanner();
+        if (scanner == null) {
+            return false;
+        }
+        scanner.startScan(scanFilterList, scanSettings, mScanCallback);
         return true;
     }
 

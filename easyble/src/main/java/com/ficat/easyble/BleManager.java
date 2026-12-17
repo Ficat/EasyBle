@@ -272,6 +272,10 @@ public final class BleManager {
 
     /**
      * Write data to the remote device by specific writable characteristic
+     * <p>
+     * Note that the data array may be retained by the SDK until the operation
+     * completes. Do not modify or reuse it before receiving the success or
+     * failure callback.
      *
      * @param device      remote device
      * @param serviceUuid service uuid that the writable characteristic belongs to
@@ -305,6 +309,10 @@ public final class BleManager {
     /**
      * Write by batch, you can call this method to split data and deliver it to remote
      * device by batch
+     * <p>
+     * Note that the data array may be retained by the SDK until the operation
+     * completes. Do not modify or reuse it before receiving the success or
+     * failure callback.
      *
      * @param device         remote device
      * @param serviceUuid    service uuid that the writable characteristic belongs to
@@ -328,6 +336,9 @@ public final class BleManager {
         }
         if (data == null || data.length <= 0) {
             throw new IllegalArgumentException("Data is null");
+        }
+        if (lengthPerBatch <= 0) {
+            throw new IllegalArgumentException("LengthPerBatch must be a positive number");
         }
         mGatt.writeByBatch(device, serviceUuid, writeUuid, data, lengthPerBatch, batchInterval, callback);
     }
@@ -394,6 +405,10 @@ public final class BleManager {
      * If the operation succeed, the callback
      * {@link BleDescriptorWriteCallback#onDescriptorWriteSuccess(byte[], UUID, BleDevice)}
      * will be triggered
+     * <p>
+     * Note that the data array may be retained by the SDK until the operation
+     * completes. Do not modify or reuse it before receiving the success or
+     * failure callback.
      *
      * @param device             the remote device
      * @param serviceUuid        service uuid
@@ -986,6 +1001,8 @@ public final class BleManager {
 
         /**
          * Set scan filter name
+         * <p>
+         * Note that if fuzzy is true, it works only when screen is on
          *
          * @param deviceName filter device name
          * @param fuzzy      is fuzzy?
@@ -1157,6 +1174,8 @@ public final class BleManager {
          * device, do not forget to call #connect() again
          * 3.If you call any #disconnect(), such as {@link #disconnect(String)}, it will cancel
          * auto-connection
+         * 4.If service discovery fails to start or completes with an error during
+         * the connection process, auto-connection will also be canceled
          * </p>
          *
          * @param autoConnect whether connect automatically
@@ -1175,6 +1194,7 @@ public final class BleManager {
          * 2.Connection timeout
          * 3.Bluetooth off
          * 4.Call any #disconnect() method, such as {@link #disconnect(String)}
+         * 5.Service discovery fails to start or completes with an error
          * </p>
          *
          * @param retryCount       retry count, from 0 to 8
