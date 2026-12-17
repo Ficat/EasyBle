@@ -68,6 +68,8 @@
     <string name="tips_connection_fail">connection failed</string>
     <string name="tips_connection_canceled">connection canceled</string>
     <string name="tips_connection_already_started_or_established">connection already started or established</string>
+    <string name="tips_service_discovery_start_failed">failed to start service discovery</string>
+    <string name="tips_service_discovery_failed">failed to discover services</string>
     <string name="tips_connection_disconnected">connection has disconnected</string>
     <string name="tips_write_operation">please enter a hex string</string>
     <string name="tips_write_operation_length_err">hex string length is not a multiple of 2</string>

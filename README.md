@@ -24,10 +24,18 @@ dependencies {
 ## Permissions
 |API version|Required Permissions|
 |------|-----------|
-|API31+|*"android.permission.BLUETOOTH_SCAN"*<br>*"android.permission.BLUETOOTH_CONNECT"*<br>*"android.permission.BLUETOOTH_ADVERTISE"*|
-|API29+|*"android.permission.ACCESS_FINE_LOCATION"*<br>*"android.permission.ACCESS_FINE_LOCATION"*|
-|API23+|*"android.permission.ACCESS_COARSE_LOCATION"* or <br>*"android.permission.ACCESS_FINE_LOCATION"*|
-|API22-| None|
+|API 31+|*"android.permission.BLUETOOTH_SCAN"*<br>*"android.permission.BLUETOOTH_CONNECT"*<br>*"android.permission.BLUETOOTH_ADVERTISE"*<br>(if scan for location, the "*android.permission.ACCESS_FINE_LOCATION*" permission is necessary)|
+|API 29-30|*"android.permission.ACCESS_COARSE_LOCATION"*<br>*"android.permission.ACCESS_FINE_LOCATION"*|
+|API 23-28|*"android.permission.ACCESS_COARSE_LOCATION"* or <br>*"android.permission.ACCESS_FINE_LOCATION"*|
+|API <= 22| None|
+
+## Location-based BLE Scanning
+ If you use BLE scan for location, firstly, add the following codes to your manifest.xml, then do not forget request the permission 'android.permission.ACCESS_FINE_LOCATION'
+```xml
+        <uses-permission
+            android:name="android.permission.BLUETOOTH_SCAN"
+            tools:remove="android:usesPermissionFlags" />
+```
 
 ## Usage
 ### 1.Check if the device supports BLE, request BLE required permissions and turn on bluetooth.<br>
@@ -36,9 +44,10 @@ dependencies {
         // Check if the device supports BLE
         boolean supportBle = BleManager.supportBle(context);
 
-        // Request BLE permissions.
-        List<String> permissions = BleManager.getBleRequiredPermissions();
-        if (list.size() > 0) {
+        // Request BLE permissions. If scan for location, fine-location may be necessary
+        boolean scanForLocation = false;
+        List<String> permissions = BleManager.getBleRequiredPermissions(scanForLocation);
+        if (!permissions.isEmpty()) {
             requestPermissions(permissions);
         }
         
@@ -66,6 +75,7 @@ dependencies {
         // Config scanOptions
         BleManager.ScanOptions scanOptions = BleManager.ScanOptions
                 .newInstance()
+                .scanForLocation(false)
                 .scanPeriod(10000)// scan timeout, unit:ms
                 //.scanDeviceName("deviceName") // old API, use addScanFilter()
                 .addScanFilter( // call multiple times to set multiple filters
@@ -175,6 +185,12 @@ You can connect to remote device by device address or BleDevice object.<br>
                         break;
                     case BleErrorCodes.CONNECTION_ALREADY_STARTED_OR_ESTABLISHED:
                         // Connection already started or established
+                        break;
+                    case BleErrorCodes.SERVICE_DISCOVERY_START_FAILED:
+                        // Failed to start service discovery
+                        break;
+                    case BleErrorCodes.SERVICE_DISCOVERY_FAILED:
+                        // Service discovery failed
                         break;
                     case BleErrorCodes.UNKNOWN:
                         // Unknown
@@ -417,9 +433,9 @@ You must call destroy() to release some resources after BLE communication end
 |*isCharacteristicIndicative(BluetoothGattCharacteristic ch)*|Does the characteristic support indication?|
 |*isAddressValid(String address)*|Check if the address is valid. From 3.3.0, please use isValidAddress()|
 |*getValidMtuRange()*|Get valid MTU range, this method returns an array(int[2], int[0]= MinMtu, int[1]=MaxMtu) |
-|*getBleRequiredPermissions()*|Get all BLE required permissions. Lower version may not require any permissions, so do not forget to check the length of permissionList|
-|*allBlePermissionsGranted(Context context)*|Check if all BLE required permissions have been granted|
-|*scanPermissionGranted(Context context)*|Check if scan permissions have been granted|
+|*getBleRequiredPermissions(boolean forLocation)*|Get all BLE required permissions. Lower version may not require any permissions, so do not forget to check the length of permissionList|
+|*allBlePermissionsGranted(Context context, boolean forLocation)*|Check if all BLE required permissions have been granted|
+|*scanPermissionGranted(Context context, boolean forLocation)*|Check if scan permissions have been granted|
 |*connectionPermissionGranted(Context context)*|Check if connection permissions have been granted|
 |*enableBluetooth(Activity activity, int requestCode)*|Turn on local bluetooth, calling the method will show users a request dialog to grant or reject,so you can get the result from Activity#onActivityResult().<br>Note that on Android12 or higher devices, this method can work only under the condition that BLE permissions have been granted|
 |getScanOptions()|Get the scan option you set or default|

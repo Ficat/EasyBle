@@ -305,6 +305,12 @@ public class OperateActivity extends AppCompatActivity implements View.OnClickLi
                 case BleErrorCodes.CONNECTION_ALREADY_STARTED_OR_ESTABLISHED:
                     tips = getString(R.string.tips_connection_already_started_or_established);
                     break;
+                case BleErrorCodes.SERVICE_DISCOVERY_START_FAILED:
+                    tips = getString(R.string.tips_service_discovery_start_failed);
+                    break;
+                case BleErrorCodes.SERVICE_DISCOVERY_FAILED:
+                    tips = getString(R.string.tips_service_discovery_failed);
+                    break;
                 case BleErrorCodes.UNKNOWN:
                 default:
                     tips = getString(R.string.tips_connection_fail);

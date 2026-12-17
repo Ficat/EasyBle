@@ -96,6 +96,7 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
 
         BleManager.ScanOptions scanOptions = BleManager.ScanOptions
                 .newInstance()
+                .scanForLocation(false)
                 .scanPeriod(8000) // scan period (scan timeout)
                 .scanDeviceName(null);
 
@@ -151,11 +152,11 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 Toast.makeText(this, getString(R.string.tips_save_scan_filter), Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (BleManager.allBlePermissionsGranted(this)) {
+            if (BleManager.allBlePermissionsGranted(this, false)) {
                 startScan();
                 return;
             }
-            List<String> list = BleManager.getBleRequiredPermissions();
+            List<String> list = BleManager.getBleRequiredPermissions(false);
             // Lower version devices may not require any permissions, so check it
             if (list.isEmpty()) {
                 startScan();

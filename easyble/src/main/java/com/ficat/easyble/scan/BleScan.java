@@ -4,7 +4,7 @@ import java.util.List;
 
 
 public interface BleScan<T> {
-    void startScan(long scanPeriod, List<BleScanFilter> scanFilters, T callback);
+    void startScan(long scanPeriod, boolean scanForLocation, List<BleScanFilter> scanFilters, T callback);
 
     void stopScan();
 

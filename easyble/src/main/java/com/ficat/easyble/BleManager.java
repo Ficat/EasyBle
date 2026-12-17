@@ -134,7 +134,8 @@ public final class BleManager {
         if (Build.VERSION.SDK_INT >= 24 && !Utils.isGpsOn(mContext)) {
             Logger.i("You'd better turn on GPS to avoid that scan doesn't work");
         }
-        mScan.startScan(options.getScanPeriod(), options.getScanFilters(), callback);
+        mScan.startScan(options.getScanPeriod(), options.isScanForLocation(),
+                options.getScanFilters(), callback);
     }
 
     /**
@@ -786,23 +787,50 @@ public final class BleManager {
      * Get all permissions BLE required
      *
      * @return all BLE permissions
+     * @deprecated Use {@linkplain #getBleRequiredPermissions(boolean)} instead.
      */
+    @Deprecated
     public static List<String> getBleRequiredPermissions() {
-        return Utils.getBleRequiredPermissions();
+        return getBleRequiredPermissions(false);
+    }
+
+    /**
+     * Gets the permissions required for BLE operations.
+     *
+     * @param forLocation whether BLE scan results are used
+     *                    to derive physical location
+     * @return a list of required permissions
+     */
+    public static List<String> getBleRequiredPermissions(boolean forLocation) {
+        return Utils.getBleRequiredPermissions(forLocation);
     }
 
     /**
      * Check if all BLE permissions have been granted.
+     *
+     * @deprecated Use {@linkplain #allBlePermissionsGranted(Context, boolean)} instead.
      */
+    @Deprecated
     public static boolean allBlePermissionsGranted(Context context) {
-        return scanPermissionGranted(context) && connectionPermissionGranted(context);
+        return allBlePermissionsGranted(context, false);
+    }
+
+    public static boolean allBlePermissionsGranted(Context context, boolean forLocation) {
+        return scanPermissionGranted(context, forLocation) && connectionPermissionGranted(context);
     }
 
     /**
      * Check if scan-permission has been granted
+     *
+     * @deprecated Use {@linkplain #scanPermissionGranted(Context, boolean)} instead.
      */
+    @Deprecated
     public static boolean scanPermissionGranted(Context context) {
-        return Utils.scanPermissionGranted(context);
+        return scanPermissionGranted(context, false);
+    }
+
+    public static boolean scanPermissionGranted(Context context, boolean forLocation) {
+        return Utils.scanPermissionGranted(context, forLocation);
     }
 
     /**
@@ -965,6 +993,7 @@ public final class BleManager {
         private long mScanPeriod = 12000;
         private final BleScanFilter.Builder mScanFilterBuilder = new BleScanFilter.Builder();
         private List<BleScanFilter> mScanFilters;
+        private boolean mScanForLocation = false;
 
         private ScanOptions() {
 
@@ -984,6 +1013,26 @@ public final class BleManager {
             if (millis > 0) {
                 this.mScanPeriod = millis;
             }
+            return this;
+        }
+
+
+        /**
+         * Specifies whether BLE scan results are used to derive
+         * physical location.
+         *
+         * On Android 12 or higher, enabling this option requires
+         * {@link Manifest.permission#ACCESS_FINE_LOCATION} and
+         * removing the neverForLocation flag from BLUETOOTH_SCAN
+         * in the app's AndroidManifest.xml.
+         *
+         * The default value is false.
+         *
+         * @param scanForLocation true if scanning is used for location
+         * @return this ScanOptions instance
+         */
+        public ScanOptions scanForLocation(boolean scanForLocation) {
+            mScanForLocation = scanForLocation;
             return this;
         }
 
@@ -1098,6 +1147,10 @@ public final class BleManager {
 
         public long getScanPeriod() {
             return mScanPeriod;
+        }
+
+        public boolean isScanForLocation() {
+            return mScanForLocation;
         }
 
         public String getScanDeviceName() {

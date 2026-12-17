@@ -57,7 +57,8 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
     }
 
     @Override
-    public void startScan(long scanPeriod, List<BleScanFilter> scanFilters, final BleScanCallback callback) {
+    public void startScan(long scanPeriod, boolean scanForLocation, List<BleScanFilter> scanFilters,
+                          final BleScanCallback callback) {
         if (mDestroyed) {
             return;
         }
@@ -68,7 +69,10 @@ public final class BleScanner implements BleScan<BleScanCallback>, BleManager.Bl
             callback.onScanFailed(BleErrorCodes.BLUETOOTH_OFF);
             return;
         }
-        if (!BleManager.scanPermissionGranted(BleManager.getInstance().getContext())) {
+        if (!BleManager.scanPermissionGranted(BleManager.getInstance().getContext(), scanForLocation)) {
+            if (scanForLocation) {
+                Logger.w("Missing required scan permissions. Location-based scanning also requires ACCESS_FINE_LOCATION.");
+            }
             callback.onScanFailed(BleErrorCodes.PERMISSION_MISSING);
             return;
         }

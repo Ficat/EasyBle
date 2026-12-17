@@ -22,10 +22,18 @@ dependencies {
 ## 权限
 |API版本|所需权限|
 |------|-----------|
-|API31+|*"android.permission.BLUETOOTH_SCAN"*<br>*"android.permission.BLUETOOTH_CONNECT"*<br>*"android.permission.BLUETOOTH_ADVERTISE"*|
-|API29+|*"android.permission.ACCESS_FINE_LOCATION"*<br>*"android.permission.ACCESS_FINE_LOCATION"*|
-|API23+|*"android.permission.ACCESS_COARSE_LOCATION"* 或 <br>*"android.permission.ACCESS_FINE_LOCATION"*|
-|API22-| None|
+|API 31+|*"android.permission.BLUETOOTH_SCAN"*<br>*"android.permission.BLUETOOTH_CONNECT"*<br>*"android.permission.BLUETOOTH_ADVERTISE"*<br>(若需蓝牙扫描定位那么必须有"*android.permission.ACCESS_FINE_LOCATION*"权限)|
+|API 29-30|*"android.permission.ACCESS_COARSE_LOCATION"*<br>*"android.permission.ACCESS_FINE_LOCATION"*|
+|API 23-28|*"android.permission.ACCESS_COARSE_LOCATION"* 或 <br>*"android.permission.ACCESS_FINE_LOCATION"*|
+|API <= 22| None|
+
+## 关于扫描定位
+如果你BLE扫描用于定位如iBeacon，那么首先添加以下代码到你的manifest.xml，然后不要忘了申请'android.permission.ACCESS_FINE_LOCATION'权限
+```xml
+        <uses-permission
+            android:name="android.permission.BLUETOOTH_SCAN"
+            tools:remove="android:usesPermissionFlags" />
+```
 
 ## Usage
 ### 1.判断设备是否支持BLE并打开蓝牙.<br>
@@ -33,9 +41,10 @@ dependencies {
         // 是否支持BLE
         boolean supportBle = BleManager.supportBle(context);
 
-        // 请求蓝牙权限
-        List<String> permissions = BleManager.getBleRequiredPermissions();
-        if (list.size() > 0) {
+        // 请求蓝牙权限，若蓝牙扫描定位的话则需要精确定位权限
+        boolean scanForLocation = false;
+        List<String> permissions = BleManager.getBleRequiredPermissions(scanForLocation);
+        if (!permissions.isEmpty()) {
             requestPermissions(permissions);
         }
         
@@ -64,6 +73,7 @@ dependencies {
         //配置扫描选项
         BleManager.ScanOptions scanOptions = BleManager.ScanOptions
                 .newInstance()
+                .scanForLocation(false)
                 .scanPeriod(10000)// scan timeout, unit:ms
                 //.scanDeviceName("deviceName") // 旧API,仍旧支持，推荐使用addScanFilter()
                 .addScanFilter( // 调用多次以便设置多个过滤器
@@ -171,6 +181,12 @@ dependencies {
                         break;
                     case BleErrorCodes.CONNECTION_ALREADY_STARTED_OR_ESTABLISHED:
                         // 连接早已开始或早已成功
+                        break;
+                    case BleErrorCodes.SERVICE_DISCOVERY_START_FAILED:
+                        // 服务发现开启失败
+                        break;
+                    case BleErrorCodes.SERVICE_DISCOVERY_FAILED:
+                        // 服务发现失败
                         break;
                     case BleErrorCodes.UNKNOWN:
                         // 未知原因
@@ -410,9 +426,9 @@ notify和indicate都使用以下方法
 |*isAddressValid(String address)*|是否为合法的mac地址，3.3.0开始请使用isValidAddress()|
 |*getValidMtuRange()*|获取有效的MTU范围，返回int数组，数组长度为2，分别为MTU最小值、MTU最大值|
 |*getDefaultMaxConnectionNum()*|获取默认最大可连接数量|
-|*getBleRequiredPermissions()*|获取所有BLE所需权限，低版本可能无需任何权限，因此不要忘记检查permissionList长度|
-|*allBlePermissionsGranted(Context context)*|检查是否所有BLE权限已被授予|
-|*scanPermissionGranted(Context context)*|检查是否扫描权限已被授予|
+|*getBleRequiredPermissions(boolean forLocation)*|获取所有BLE所需权限，低版本可能无需任何权限，因此不要忘记检查permissionList长度|
+|*allBlePermissionsGranted(Context context, boolean forLocation)*|检查是否所有BLE权限已被授予|
+|*scanPermissionGranted(Context context, boolean forLocation)*|检查是否扫描权限已被授予|
 |*connectionPermissionGranted(Context context)*|检查连接权限是否已被授予|
 |getScanOptions()|获取默认或您已设置过的扫描配置信息|
 |getConnectOptions()|获取默认或您已设置过的连接配置信息||

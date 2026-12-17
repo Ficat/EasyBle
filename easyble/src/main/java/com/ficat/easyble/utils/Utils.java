@@ -21,7 +21,7 @@ public class Utils {
      *
      * @return all BLE permissions
      */
-    public static List<String> getBleRequiredPermissions() {
+    public static List<String> getBleRequiredPermissions(boolean forLocation) {
         List<String> list = new ArrayList<>();
         //BLE required permissions
         if (Build.VERSION.SDK_INT >= 31) { //Android12
@@ -30,7 +30,12 @@ public class Utils {
             list.add(PERMISSION_BLUETOOTH_SCAN);
             list.add(PERMISSION_BLUETOOTH_CONNECT);
             list.add(PERMISSION_BLUETOOTH_ADVERTISE);
+            if (forLocation) {
+                list.add(Manifest.permission.ACCESS_FINE_LOCATION);
+                list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            }
         } else if (Build.VERSION.SDK_INT >= 29) {//Android10
+            list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
             list.add(Manifest.permission.ACCESS_FINE_LOCATION);
         } else if (Build.VERSION.SDK_INT >= 23) {//Android6
             list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
@@ -41,15 +46,20 @@ public class Utils {
     /**
      * Check if scan-permission has been granted
      */
-    public static boolean scanPermissionGranted(Context context) {
+    public static boolean scanPermissionGranted(Context context, boolean forLocation) {
         if (context == null) {
             throw new IllegalArgumentException("Context is null");
         }
         if (Build.VERSION.SDK_INT >= 31) { //Android12
-            //BLUETOOTH_SCAN: enable this central device to scan peripheral devices
-            //BLUETOOTH_CONNECT: used to get peripheral device name (BluetoothDevice#getName())
+            if (!forLocation) {
+                //BLUETOOTH_SCAN: enable this central device to scan peripheral devices
+                //BLUETOOTH_CONNECT: used to get peripheral device name (BluetoothDevice#getName())
+                return isPermissionGranted(context, PERMISSION_BLUETOOTH_SCAN) &&
+                        isPermissionGranted(context, PERMISSION_BLUETOOTH_CONNECT);
+            }
             return isPermissionGranted(context, PERMISSION_BLUETOOTH_SCAN) &&
-                    isPermissionGranted(context, PERMISSION_BLUETOOTH_CONNECT);
+                    isPermissionGranted(context, PERMISSION_BLUETOOTH_CONNECT) &&
+                    isPermissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION);
         } else if (Build.VERSION.SDK_INT >= 29) {//Android10
             return isPermissionGranted(context, Manifest.permission.ACCESS_FINE_LOCATION);
         } else if (Build.VERSION.SDK_INT >= 23) {//Android6
