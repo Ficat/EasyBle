@@ -15,7 +15,7 @@ allprojects {
 
 
 dependencies {
-    implementation 'com.github.Ficat:EasyBle:v3.5.0'
+    implementation 'com.github.Ficat:EasyBle:v3.5.1'
 }
 ```
 
